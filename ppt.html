@@ -329,6 +329,7 @@
         const scriptUrl ="https://script.google.com/macros/s/AKfycbwR8eyYe8ae2OEeInDnks4aTzESYN-d45Mg0DGy2M5cszL-cS0K4XIvFDK69dT_Cehp/exec"
         let rawPpt = [];
         let rawCargos = [];
+        let cargosDeFacturacion = false;   // true cuando llegan las ORs de la hoja "ORDENES CERRDAS" (script de Facturación)
         let currentFilters = { ano: '2026', sucursal: 'TODAS', mes: 'SEPTIEMBRE' };
         
         let semanalChart;
@@ -389,7 +390,7 @@
         }
 
         // Productividad: viene del mismo Apps Script que Facturación (se pide en paralelo)
-        const URL_PRODUCTIVIDAD = "https://script.google.com/macros/s/AKfycbws0NQgVeq3bB8kHrtlAgAlzSb9Bfedfv6mltV2tPLOOZVbqy0JxVz1wGmgMnPA7EBj/exec";
+        const URL_PRODUCTIVIDAD = "https://script.google.com/macros/s/AKfycbyYxY0uJnLiWdu4StvkMVqe-vV2KU98LS50g0Oia0gshS424NXkjIoxIZB-id58xJrU/exec";
         let rawProd = [];
         let prodError = null;
 
@@ -400,6 +401,12 @@
             // Datos de Facturación + Productividad (también deja precargada la página de Facturación)
             cargarDatos(URL_PRODUCTIVIDAD, ['facturacionRaw', 'cargosRaw', 'repuestosRaw', 'repuestosError', 'repuestosAviso', 'productividadRaw', 'productividadError', 'error'], data => {
                 rawProd = (data && data.productividadRaw) || [];
+                // Distribución de ORs: se toma de la hoja "ORDENES CERRDAS" (misma fuente que Facturación)
+                if (data && Array.isArray(data.cargosRaw) && data.cargosRaw.length) {
+                    rawCargos = data.cargosRaw;
+                    cargosDeFacturacion = true;
+                    if (document.getElementById('dashboard').style.display === 'block') processData();
+                }
                 prodError = data ? (data.productividadError || (data.productividadRaw ? null : 'El Apps Script todavía no envía los datos de productividad. ¿Publicaste la nueva versión?')) : null;
                 renderProductividad();
             }, () => {
@@ -421,7 +428,7 @@
             
             document.getElementById('dashboard').style.display = 'block';
             rawPpt = data.pptRaw || [];
-            rawCargos = data.cargosRaw || [];
+            if (!cargosDeFacturacion) rawCargos = data.cargosRaw || [];
             processData(); 
         }
 
