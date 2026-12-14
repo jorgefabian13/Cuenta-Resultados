@@ -553,7 +553,7 @@
         ];
         // Días no laborables con fines turísticos: el taller decide si trabaja. Si NO se trabaja, pasar a true.
         const NO_LABORABLES = ['2026-03-23', '2026-07-10', '2026-12-07'];
-        const NO_LABORABLES_SIN_ACTIVIDAD = true;    // el taller no trabaja esos días
+        const NO_LABORABLES_SIN_ACTIVIDAD = false;   // el taller SÍ trabaja esos días
         // Feriados propios del rubro, todos los años (mes-día): 24/02 Día del Mecánico
         const FERIADOS_ANUALES = ['02-24'];
         // Feriados provinciales: se descuentan solo cuando se filtra esa sucursal
@@ -630,51 +630,110 @@
             return out;
         }
 
-        // Arma etiquetas, real y objetivo para un mes (por semana) o para el año (por mes)
+        // Arma etiquetas, real y objetivo para un mes (por semana) o para el año (por mes).
+        // enCurso = índice de la semana (o mes) que todavía no terminó, o -1.
         function serieVsObjetivo(ano, mes, valoresAgrupados, objetivo, objetivosMensuales) {
+            let hoy = new Date();
             if (mes === 'TODOS') {
                 let objAcum = [0], a = 0;
                 objetivosMensuales.forEach(o => { a += o; objAcum.push(a); });
-                return { labels: ['Inicio'].concat(MESES_OBJ_CORTOS), real: acumuladoReal(valoresAgrupados, periodoAbierto(ano, 'TODOS')), obj: objAcum };
+                let enCurso = Number(ano) === hoy.getFullYear() ? hoy.getMonth() : -1;
+                let objHoy = null;
+                if (enCurso !== -1) {
+                    let ultimo = new Date(Number(ano), enCurso + 1, 0).getDate(), tot = 0, hechos = 0;
+                    for (let d = 1; d <= ultimo; d++) { let p = pesoDia(Number(ano), enCurso, d); tot += p; if (d <= hoy.getDate()) hechos += p; }
+                    objHoy = objAcum[enCurso] + (objAcum[enCurso + 1] - objAcum[enCurso]) * (tot > 0 ? hechos / tot : 1);
+                }
+                return { labels: ['Inicio'].concat(MESES_OBJ_CORTOS), real: acumuladoReal(valoresAgrupados, periodoAbierto(ano, 'TODOS')), obj: objAcum, objHoy: objHoy, enCurso: enCurso, unidad: 'mes' };
             }
             let semanas = semanasDelMes(ano, mes);
+            let mIdx = MESES_OBJ.indexOf(mes);
+            let enCurso = (Number(ano) === hoy.getFullYear() && mIdx === hoy.getMonth()) ? semanaDeDia(semanas, hoy.getDate()) : -1;
+            let obj = rampaObjetivo(objetivo, semanas.map(s => s.habiles));
+            // Objetivo "a hoy" dentro de la semana en curso (días hábiles transcurridos, hoy incluido)
+            let objHoy = null;
+            if (enCurso !== -1) {
+                let sem = semanas[enCurso], hechos = 0;
+                for (let d = sem.desde; d <= Math.min(hoy.getDate(), sem.hasta); d++) hechos += pesoDia(Number(ano), mIdx, d);
+                let fr = sem.habiles > 0 ? hechos / sem.habiles : 1;
+                objHoy = obj[enCurso] + (obj[enCurso + 1] - obj[enCurso]) * fr;
+            }
             return {
                 labels: ['Inicio'].concat(semanas.map((s, i) => 'Sem ' + (i + 1))),
                 real: acumuladoReal(valoresAgrupados, periodoAbierto(ano, mes)),
-                obj: rampaObjetivo(objetivo, semanas.map(s => s.habiles))
+                obj: obj, objHoy: objHoy, enCurso: enCurso, unidad: 'semana'
             };
         }
 
-        // Dibuja el gráfico real acumulado vs objetivo
+        // Gráfico combinado:
+        //  - Barras: lo real de cada semana (verde si cumplió el objetivo de esa semana, rojo si no, ámbar si está en curso)
+        //    al lado del objetivo de esa semana (gris).
+        //  - Líneas (eje derecho): real acumulado vs objetivo acumulado.
+        //  - En el título: desvío acumulado a la fecha.
         function graficoVsObjetivo(canvasId, anterior, serie, color, formato) {
             if (anterior) anterior.destroy();
             let hayObjetivo = serie.obj.some(v => v > 0);
-            let datasets = [{
-                label: 'Real acumulado', data: serie.real, borderColor: color, backgroundColor: color + '1a',
-                tension: 0.3, borderWidth: 3, fill: true, pointBackgroundColor: '#ffffff', pointBorderColor: color, pointRadius: 4, spanGaps: false
-            }];
-            if (hayObjetivo) datasets.push({
-                label: 'Objetivo', data: serie.obj, borderColor: '#ef4444', backgroundColor: '#ef4444',
-                borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0, fill: false
-            });
+            let n = serie.labels.length;
+            let realSem = [null], objSem = [null], colores = ['transparent'];
+            for (let i = 1; i < n; i++) {
+                let r = serie.real[i] === null ? null : serie.real[i] - serie.real[i - 1];
+                let o = serie.obj[i] - serie.obj[i - 1];
+                realSem.push(r); objSem.push(hayObjetivo ? o : null);
+                let c = color;
+                if (r !== null && hayObjetivo) c = (i - 1) === serie.enCurso ? '#f59e0b' : (r >= o ? '#10b981' : '#ef4444');   // ámbar = en curso
+                colores.push(c);
+            }
+
+            // Objetivo contra el que se compara cada punto (en la semana/mes en curso: objetivo a hoy)
+            const objComparable = i => (serie.objHoy !== null && serie.objHoy !== undefined && (i - 1) === serie.enCurso) ? serie.objHoy : serie.obj[i];
+
+            // Desvío acumulado en el último punto con datos
+            let ult = -1;
+            serie.real.forEach((v, i) => { if (v !== null && i > 0) ult = i; });
+            let header = document.getElementById(canvasId).closest('.chart-container').querySelector('.chart-header');
+            let badge = document.getElementById(canvasId + '-desvio');
+            if (!badge) { badge = document.createElement('span'); badge.id = canvasId + '-desvio'; header.appendChild(badge); }
+            if (hayObjetivo && ult > 0) {
+                let oc = objComparable(ult);
+                let dif = serie.real[ult] - oc;
+                let pct = oc > 0 ? dif / oc * 100 : 0;
+                let bien = dif >= 0;
+                badge.style.cssText = 'margin-left:10px;padding:2px 8px;border-radius:10px;font-size:0.62rem;font-weight:800;white-space:nowrap;' +
+                    (bien ? 'background:#dcfce7;color:#15803d;' : 'background:#fee2e2;color:#b91c1c;');
+                badge.textContent = (bien ? '▲ ' : '▼ ') + (bien ? '+' : '-') + formato(Math.abs(dif)) + ' (' + (bien ? '+' : '') + pct.toFixed(1).replace('.', ',') + '%) vs objetivo a la fecha';
+            } else { badge.textContent = ''; badge.style.cssText = ''; }
+
+            let datasets = [
+                { type: 'line', label: 'Real acumulado', data: serie.real, yAxisID: 'y2', borderColor: color, backgroundColor: color, tension: 0.3, borderWidth: 2.5, pointRadius: 3, pointBackgroundColor: '#ffffff', pointBorderColor: color, spanGaps: false, order: 1 },
+                { type: 'bar', label: 'Real de la ' + serie.unidad, data: realSem, yAxisID: 'y', backgroundColor: colores, borderRadius: 4, maxBarThickness: 28, order: 3 }
+            ];
+            if (hayObjetivo) {
+                datasets.splice(1, 0, { type: 'line', label: 'Objetivo acumulado', data: serie.obj, yAxisID: 'y2', borderColor: '#ef4444', backgroundColor: '#ef4444', borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0, fill: false, order: 2 });
+                datasets.push({ type: 'bar', label: 'Objetivo de la ' + serie.unidad, data: objSem, yAxisID: 'y', backgroundColor: '#e2e8f0', borderRadius: 4, maxBarThickness: 28, order: 4 });
+            }
             return new Chart(document.getElementById(canvasId).getContext('2d'), {
-                type: 'line',
                 data: { labels: serie.labels, datasets: datasets },
                 options: {
                     responsive: true, maintainAspectRatio: false,
+                    interaction: { mode: 'index', intersect: false },
                     plugins: {
-                        legend: { display: true, position: 'bottom', labels: { font: { family: 'Inter', size: 10, weight: '600' }, color: '#475569', boxWidth: 12 } },
-                        tooltip: { callbacks: { label: ctx => {
-                            let txt = ctx.dataset.label + ': ' + formato(ctx.parsed.y);
-                            if (ctx.datasetIndex === 0 && hayObjetivo) {
-                                let o = serie.obj[ctx.dataIndex];
-                                if (o > 0) txt += ' (' + (ctx.parsed.y / o * 100).toFixed(1).replace('.', ',') + '% del objetivo a la fecha)';
+                        legend: { display: true, position: 'bottom', labels: { font: { family: 'Inter', size: 9, weight: '600' }, color: '#475569', boxWidth: 10, padding: 8 } },
+                        tooltip: { callbacks: {
+                            label: ctx => ctx.parsed.y === null ? null : ctx.dataset.label + ': ' + formato(ctx.parsed.y),
+                            afterBody: items => {
+                                let i = items[0].dataIndex;
+                                if (!hayObjetivo || i === 0 || serie.real[i] === null) return '';
+                                let oc = objComparable(i);
+                                let ds = serie.real[i] - oc, ws = realSem[i] - (oc - serie.obj[i - 1]);
+                                let f = v => (v >= 0 ? '+' : '-') + formato(Math.abs(v));
+                                return ['', 'Desvío de la ' + serie.unidad + ': ' + f(ws) + ((i - 1) === serie.enCurso ? ' (en curso)' : ''),
+                                        'Desvío acumulado: ' + f(ds) + ' (' + (oc > 0 ? (ds / oc * 100).toFixed(1).replace('.', ',') : '0') + '%)' + ((i - 1) === serie.enCurso ? ' — contra el objetivo a hoy' : '')];
                             }
-                            return txt;
-                        } } }
+                        } }
                     },
                     scales: {
-                        y: { beginAtZero: true, ticks: { callback: v => formato(v), font: { family: 'Inter', size: 9 }, color: '#64748b' }, grid: { color: '#f1f5f9' }, border: { display: false } },
+                        y: { position: 'left', beginAtZero: true, title: { display: true, text: 'Por ' + serie.unidad, font: { family: 'Inter', size: 9, weight: '700' }, color: '#94a3b8' }, ticks: { callback: v => formato(v), font: { family: 'Inter', size: 9 }, color: '#64748b' }, grid: { color: '#f1f5f9' }, border: { display: false } },
+                        y2: { position: 'right', beginAtZero: true, title: { display: true, text: 'Acumulado', font: { family: 'Inter', size: 9, weight: '700' }, color: '#94a3b8' }, ticks: { callback: v => formato(v), font: { family: 'Inter', size: 9 }, color: '#94a3b8' }, grid: { display: false }, border: { display: false } },
                         x: { grid: { display: false }, ticks: { font: { family: 'Inter', size: 10 }, color: '#475569' }, border: { display: false } }
                     }
                 }
