@@ -387,16 +387,18 @@
         //  - Barras: lo real de cada semana (la semana en curso, más clara).
         //  - Líneas (eje derecho): real acumulado vs objetivo acumulado.
         //  - En el título: desvío acumulado a la fecha.
-        function graficoVsObjetivo(canvasId, anterior, serie, color, formato) {
+        function graficoVsObjetivo(canvasId, anterior, serie, color, formato, colorObjetivo) {
+            colorObjetivo = colorObjetivo || '#ef4444';
             if (anterior) anterior.destroy();
             let hayObjetivo = serie.obj.some(v => v > 0);
             let n = serie.labels.length;
-            let realSem = [null], objSem = [null], colores = [color];
+            const BARRA = color + '59', BARRA_EN_CURSO = color + '2e';   // barras tenues (35% y 18%) para que resalten las líneas
+            let realSem = [null], objSem = [null], colores = [BARRA];
             for (let i = 1; i < n; i++) {
                 let r = serie.real[i] === null ? null : serie.real[i] - serie.real[i - 1];
                 let o = serie.obj[i] - serie.obj[i - 1];
                 realSem.push(r); objSem.push(hayObjetivo ? o : null);
-                colores.push((i - 1) === serie.enCurso ? color + '80' : color);   // semana en curso: más clara
+                colores.push((i - 1) === serie.enCurso ? BARRA_EN_CURSO : BARRA);   // semana en curso: más clara
             }
 
             // Objetivo contra el que se compara cada punto (en la semana/mes en curso: objetivo a hoy)
@@ -423,7 +425,7 @@
                 { type: 'bar', label: 'Real de cada ' + serie.unidad, data: realSem, yAxisID: 'y', backgroundColor: colores, borderRadius: 4, maxBarThickness: 46, order: 3 }
             ];
             if (hayObjetivo) {
-                datasets.splice(1, 0, { type: 'line', label: 'Objetivo acumulado (mes)', data: serie.obj, yAxisID: 'y2', borderColor: '#ef4444', backgroundColor: '#ef4444', borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0, fill: false, order: 2 });
+                datasets.splice(1, 0, { type: 'line', label: 'Objetivo acumulado (mes)', data: serie.obj, yAxisID: 'y2', borderColor: colorObjetivo, backgroundColor: colorObjetivo, borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0, fill: false, order: 2 });
             }
             return new Chart(document.getElementById(canvasId).getContext('2d'), {
                 data: { labels: serie.labels, datasets: datasets },
