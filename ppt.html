@@ -63,6 +63,10 @@
 
         /* GRILLA DE GRÁFICOS: SEMANAL Y DISTRIBUCIÓN A LA PAR */
         .charts-grid-top { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+        /* Gráfico semanal grande arriba y distribución abajo (ancho completo) */
+        .charts-stack { display: flex; flex-direction: column; gap: 20px; margin-bottom: 20px; }
+        .charts-stack .bar-wrapper-chart.grande { height: 280px; }
+
         .chart-container { background: white; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); border: 1px solid #f1f5f9; }
         .chart-header { font-size: 0.75rem; font-weight: 800; color: #64748b; text-transform: uppercase; margin-bottom: 15px; }
         .bar-wrapper-chart { position: relative; height: 180px; width: 100%; display: flex; justify-content: center; align-items: center;}
@@ -220,10 +224,10 @@
             </div>
 
             <!-- SEMANAL Y DISTRIBUCIÓN DE ORs A LA PAR -->
-            <div class="charts-grid-top">
+            <div class="charts-stack">
                 <div class="chart-container">
                     <div class="chart-header">EVOLUCIÓN SEMANAL DE PPT ACUMULADA VS OBJETIVO</div>
-                    <div class="bar-wrapper-chart"><canvas id="semanalChart"></canvas></div>
+                    <div class="bar-wrapper-chart grande"><canvas id="semanalChart"></canvas></div>
                 </div>
                 
                 <div class="chart-container">
@@ -666,22 +670,19 @@
         }
 
         // Gráfico combinado:
-        //  - Barras: lo real de cada semana (verde si cumplió el objetivo de esa semana, rojo si no, ámbar si está en curso)
-        //    al lado del objetivo de esa semana (gris).
+        //  - Barras: lo real de cada semana (la semana en curso, más clara).
         //  - Líneas (eje derecho): real acumulado vs objetivo acumulado.
         //  - En el título: desvío acumulado a la fecha.
         function graficoVsObjetivo(canvasId, anterior, serie, color, formato) {
             if (anterior) anterior.destroy();
             let hayObjetivo = serie.obj.some(v => v > 0);
             let n = serie.labels.length;
-            let realSem = [null], objSem = [null], colores = ['transparent'];
+            let realSem = [null], objSem = [null], colores = [color];
             for (let i = 1; i < n; i++) {
                 let r = serie.real[i] === null ? null : serie.real[i] - serie.real[i - 1];
                 let o = serie.obj[i] - serie.obj[i - 1];
                 realSem.push(r); objSem.push(hayObjetivo ? o : null);
-                let c = color;
-                if (r !== null && hayObjetivo) c = (i - 1) === serie.enCurso ? '#f59e0b' : (r >= o ? '#10b981' : '#ef4444');   // ámbar = en curso
-                colores.push(c);
+                colores.push((i - 1) === serie.enCurso ? color + '80' : color);   // semana en curso: más clara
             }
 
             // Objetivo contra el que se compara cada punto (en la semana/mes en curso: objetivo a hoy)
@@ -705,11 +706,10 @@
 
             let datasets = [
                 { type: 'line', label: 'Real acumulado', data: serie.real, yAxisID: 'y2', borderColor: color, backgroundColor: color, tension: 0.3, borderWidth: 2.5, pointRadius: 3, pointBackgroundColor: '#ffffff', pointBorderColor: color, spanGaps: false, order: 1 },
-                { type: 'bar', label: 'Real de la ' + serie.unidad, data: realSem, yAxisID: 'y', backgroundColor: colores, borderRadius: 4, maxBarThickness: 28, order: 3 }
+                { type: 'bar', label: 'Real de cada ' + serie.unidad, data: realSem, yAxisID: 'y', backgroundColor: colores, borderRadius: 4, maxBarThickness: 46, order: 3 }
             ];
             if (hayObjetivo) {
-                datasets.splice(1, 0, { type: 'line', label: 'Objetivo acumulado', data: serie.obj, yAxisID: 'y2', borderColor: '#ef4444', backgroundColor: '#ef4444', borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0, fill: false, order: 2 });
-                datasets.push({ type: 'bar', label: 'Objetivo de la ' + serie.unidad, data: objSem, yAxisID: 'y', backgroundColor: '#e2e8f0', borderRadius: 4, maxBarThickness: 28, order: 4 });
+                datasets.splice(1, 0, { type: 'line', label: 'Objetivo acumulado (mes)', data: serie.obj, yAxisID: 'y2', borderColor: '#ef4444', backgroundColor: '#ef4444', borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0, fill: false, order: 2 });
             }
             return new Chart(document.getElementById(canvasId).getContext('2d'), {
                 data: { labels: serie.labels, datasets: datasets },
@@ -724,10 +724,9 @@
                                 let i = items[0].dataIndex;
                                 if (!hayObjetivo || i === 0 || serie.real[i] === null) return '';
                                 let oc = objComparable(i);
-                                let ds = serie.real[i] - oc, ws = realSem[i] - (oc - serie.obj[i - 1]);
+                                let ds = serie.real[i] - oc;
                                 let f = v => (v >= 0 ? '+' : '-') + formato(Math.abs(v));
-                                return ['', 'Desvío de la ' + serie.unidad + ': ' + f(ws) + ((i - 1) === serie.enCurso ? ' (en curso)' : ''),
-                                        'Desvío acumulado: ' + f(ds) + ' (' + (oc > 0 ? (ds / oc * 100).toFixed(1).replace('.', ',') : '0') + '%)' + ((i - 1) === serie.enCurso ? ' — contra el objetivo a hoy' : '')];
+                                return ['', 'Desvío acumulado: ' + f(ds) + ' (' + (oc > 0 ? (ds / oc * 100).toFixed(1).replace('.', ',') : '0') + '%)' + ((i - 1) === serie.enCurso ? ' — contra el objetivo a hoy' : '')];
                             }
                         } }
                     },
