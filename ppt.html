@@ -222,7 +222,7 @@
             <!-- SEMANAL Y DISTRIBUCIÓN DE ORs A LA PAR -->
             <div class="charts-grid-top">
                 <div class="chart-container">
-                    <div class="chart-header">EVOLUCIÓN SEMANAL DE PPT (MES ACTUAL)</div>
+                    <div class="chart-header">EVOLUCIÓN SEMANAL DE PPT ACUMULADA VS OBJETIVO</div>
                     <div class="bar-wrapper-chart"><canvas id="semanalChart"></canvas></div>
                 </div>
                 
@@ -535,21 +535,173 @@
             });
         }
 
+        // ============================================================
+        // LÍNEA DE OBJETIVO (rampa desde el día 0 hasta el último día hábil)
+        // Semanas del mes: la semana 1 arranca el día 1 y cierra el domingo; las siguientes van de lunes a domingo.
+        // El objetivo crece según los días hábiles de cada semana (sin feriados, 24 y 31/12 medio día) y llega al 100%
+        // en la última semana. Lo real se muestra ACUMULADO para poder compararlo.
+        // ============================================================
+        const MESES_OBJ = ['ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE'];
+        const MESES_OBJ_CORTOS = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+
+        // ---- CALENDARIO LABORAL (editable) ----
+        // Feriados nacionales: ese día no se trabaja.
+        const FERIADOS = [
+            '2026-01-01', '2026-02-16', '2026-02-17', '2026-03-24', '2026-04-02', '2026-04-03',
+            '2026-05-01', '2026-05-25', '2026-06-15', '2026-07-09', '2026-08-17', '2026-10-12',
+            '2026-11-23', '2026-12-08', '2026-12-25'
+        ];
+        // Días no laborables con fines turísticos: el taller decide si trabaja. Si NO se trabaja, pasar a true.
+        const NO_LABORABLES = ['2026-03-23', '2026-07-10', '2026-12-07'];
+        const NO_LABORABLES_SIN_ACTIVIDAD = true;    // el taller no trabaja esos días
+        // Feriados propios del rubro, todos los años (mes-día): 24/02 Día del Mecánico
+        const FERIADOS_ANUALES = ['02-24'];
+        // Feriados provinciales: se descuentan solo cuando se filtra esa sucursal
+        const FERIADOS_SUCURSAL = {
+            'SANTA FE': ['2026-09-15'],   // Señor y Virgen del Milagro (Salta)
+            'JUJUY':    ['2026-08-23']    // Éxodo Jujeño (en 2026 cae domingo)
+        };
+        // Medio día de trabajo (24 y 31 de diciembre, todos los años)
+        const MEDIO_DIA = ['12-24', '12-31'];
+
+        // Cuánto vale un día: 1 = día completo, 0,5 = medio día, 0 = no se trabaja
+        function pesoDia(y, m, d) {
+            let dow = new Date(y, m, d).getDay();
+            if (dow === 0 || dow === 6) return 0;
+            let mm = String(m + 1).padStart(2, '0'), dd = String(d).padStart(2, '0');
+            let fecha = y + '-' + mm + '-' + dd;
+            if (FERIADOS.indexOf(fecha) !== -1) return 0;
+            if (NO_LABORABLES_SIN_ACTIVIDAD && NO_LABORABLES.indexOf(fecha) !== -1) return 0;
+            if (FERIADOS_ANUALES.indexOf(mm + '-' + dd) !== -1) return 0;
+            let suc = (typeof currentFilters !== 'undefined') ? currentFilters.sucursal : 'TODAS';
+            if (FERIADOS_SUCURSAL[suc] && FERIADOS_SUCURSAL[suc].indexOf(fecha) !== -1) return 0;
+            if (MEDIO_DIA.indexOf(mm + '-' + dd) !== -1) return 0.5;
+            return 1;
+        }
+
+        // Semanas del mes con días hábiles: [{ desde, hasta, habiles }]
+        function semanasDelMes(ano, mes) {
+            let m = MESES_OBJ.indexOf(mes), y = Number(ano);
+            if (m === -1 || !y) return [];
+            let ultimo = new Date(y, m + 1, 0).getDate();
+            let semanas = [], actual = null;
+            for (let d = 1; d <= ultimo; d++) {
+                let dow = new Date(y, m, d).getDay();             // 0 domingo ... 6 sábado
+                if (!actual || dow === 1) { actual = { desde: d, hasta: d, habiles: 0 }; semanas.push(actual); }
+                actual.hasta = d;
+                actual.habiles += pesoDia(y, m, d);                // descuenta fines de semana, feriados y medios días
+            }
+            // Una semana sin días hábiles (ej. un domingo 1°) se une a la vecina
+            let limpias = [];
+            semanas.forEach((s, i) => {
+                if (s.habiles > 0) limpias.push(s);
+                else if (limpias.length) limpias[limpias.length - 1].hasta = s.hasta;
+                else if (semanas[i + 1]) semanas[i + 1].desde = s.desde;
+            });
+            return limpias;
+        }
+
+        // Índice de semana (0, 1, 2...) para un día del mes
+        function semanaDeDia(semanas, dia) {
+            for (let i = 0; i < semanas.length; i++) if (dia >= semanas[i].desde && dia <= semanas[i].hasta) return i;
+            return semanas.length - 1;
+        }
+
+        // true si el período todavía no terminó (mes en curso o futuro)
+        function periodoAbierto(ano, mes) {
+            let hoy = new Date();
+            let y = Number(ano), m = mes === 'TODOS' ? 11 : MESES_OBJ.indexOf(mes);
+            return y > hoy.getFullYear() || (y === hoy.getFullYear() && m >= hoy.getMonth());
+        }
+
+        // Rampa del objetivo: [0, ..., objetivo]
+        function rampaObjetivo(objetivo, pesos) {
+            let total = pesos.reduce((a, b) => a + b, 0), acum = 0, out = [0];
+            pesos.forEach(p => { acum += p; out.push(total > 0 ? objetivo * acum / total : 0); });
+            return out;
+        }
+
+        // Real acumulado: [0, ...]. En un período abierto, las semanas que todavía no tienen datos quedan vacías.
+        function acumuladoReal(valores, abierto) {
+            let ultimaConDatos = -1;
+            valores.forEach((v, i) => { if (v) ultimaConDatos = i; });
+            let acum = 0, out = [0];
+            valores.forEach((v, i) => { acum += v || 0; out.push(abierto && i > ultimaConDatos ? null : acum); });
+            return out;
+        }
+
+        // Arma etiquetas, real y objetivo para un mes (por semana) o para el año (por mes)
+        function serieVsObjetivo(ano, mes, valoresAgrupados, objetivo, objetivosMensuales) {
+            if (mes === 'TODOS') {
+                let objAcum = [0], a = 0;
+                objetivosMensuales.forEach(o => { a += o; objAcum.push(a); });
+                return { labels: ['Inicio'].concat(MESES_OBJ_CORTOS), real: acumuladoReal(valoresAgrupados, periodoAbierto(ano, 'TODOS')), obj: objAcum };
+            }
+            let semanas = semanasDelMes(ano, mes);
+            return {
+                labels: ['Inicio'].concat(semanas.map((s, i) => 'Sem ' + (i + 1))),
+                real: acumuladoReal(valoresAgrupados, periodoAbierto(ano, mes)),
+                obj: rampaObjetivo(objetivo, semanas.map(s => s.habiles))
+            };
+        }
+
+        // Dibuja el gráfico real acumulado vs objetivo
+        function graficoVsObjetivo(canvasId, anterior, serie, color, formato) {
+            if (anterior) anterior.destroy();
+            let hayObjetivo = serie.obj.some(v => v > 0);
+            let datasets = [{
+                label: 'Real acumulado', data: serie.real, borderColor: color, backgroundColor: color + '1a',
+                tension: 0.3, borderWidth: 3, fill: true, pointBackgroundColor: '#ffffff', pointBorderColor: color, pointRadius: 4, spanGaps: false
+            }];
+            if (hayObjetivo) datasets.push({
+                label: 'Objetivo', data: serie.obj, borderColor: '#ef4444', backgroundColor: '#ef4444',
+                borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: 0, fill: false
+            });
+            return new Chart(document.getElementById(canvasId).getContext('2d'), {
+                type: 'line',
+                data: { labels: serie.labels, datasets: datasets },
+                options: {
+                    responsive: true, maintainAspectRatio: false,
+                    plugins: {
+                        legend: { display: true, position: 'bottom', labels: { font: { family: 'Inter', size: 10, weight: '600' }, color: '#475569', boxWidth: 12 } },
+                        tooltip: { callbacks: { label: ctx => {
+                            let txt = ctx.dataset.label + ': ' + formato(ctx.parsed.y);
+                            if (ctx.datasetIndex === 0 && hayObjetivo) {
+                                let o = serie.obj[ctx.dataIndex];
+                                if (o > 0) txt += ' (' + (ctx.parsed.y / o * 100).toFixed(1).replace('.', ',') + '% del objetivo a la fecha)';
+                            }
+                            return txt;
+                        } } }
+                    },
+                    scales: {
+                        y: { beginAtZero: true, ticks: { callback: v => formato(v), font: { family: 'Inter', size: 9 }, color: '#64748b' }, grid: { color: '#f1f5f9' }, border: { display: false } },
+                        x: { grid: { display: false }, ticks: { font: { family: 'Inter', size: 10 }, color: '#475569' }, border: { display: false } }
+                    }
+                }
+            });
+        }
+
         function processCharts(filteredPpt) {
             let semData = [0, 0, 0, 0, 0];
             filteredPpt.forEach(r => {
                 semData[0] += r.semanas[0]; semData[1] += r.semanas[1]; semData[2] += r.semanas[2]; semData[3] += r.semanas[3]; semData[4] += r.semanas[4];
             });
 
-            if (semanalChart) semanalChart.destroy();
-            semanalChart = new Chart(document.getElementById('semanalChart').getContext('2d'), {
-                type: 'line',
-                data: {
-                    labels: ['Sem 1', 'Sem 2', 'Sem 3', 'Sem 4', 'Sem 5'],
-                    datasets: [{ label: 'Evolución PPT', data: semData, borderColor: '#f97316', backgroundColor: 'rgba(249, 115, 22, 0.1)', tension: 0.4, borderWidth: 3, fill: true, pointBackgroundColor: '#ffffff', pointBorderColor: '#f97316', pointRadius: 5 }]
-                },
-                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, grid: { color: '#f1f5f9' }, border: { display: false } }, x: { grid: { display: false }, border: { display: false } } } }
-            });
+            // CAMBIO: PPT acumulados por semana vs objetivo (rampa desde el día 0 hasta el último día hábil)
+            let anoObj = currentFilters.ano === 'TODOS' ? String(new Date().getFullYear()) : currentFilters.ano;
+            let objetivoPpt = filteredPpt.reduce((a, r) => a + (Number(r.objetivo) || 0), 0);
+            let serie;
+            if (currentFilters.mes === 'TODOS') {
+                let porMes = Array(12).fill(0), objMes = Array(12).fill(0);
+                filteredPpt.forEach(r => { let i = MESES_OBJ.indexOf(r.mes); if (i !== -1) { porMes[i] += Number(r.avance) || 0; objMes[i] += Number(r.objetivo) || 0; } });
+                serie = serieVsObjetivo(anoObj, 'TODOS', porMes, 0, objMes);
+            } else {
+                let semanas = semanasDelMes(anoObj, currentFilters.mes);
+                let agrupado = Array(semanas.length).fill(0);
+                semData.forEach((v, i) => { agrupado[Math.min(i, semanas.length - 1)] += v || 0; });
+                serie = serieVsObjetivo(anoObj, currentFilters.mes, agrupado, objetivoPpt, []);
+            }
+            semanalChart = graficoVsObjetivo('semanalChart', semanalChart, serie, '#f97316', v => Math.round(v).toLocaleString('es-AR'));
 
             let chartFiltered = rawPpt.filter(row => { return (currentFilters.sucursal === 'TODAS' || row.sucursal.includes(currentFilters.sucursal)); });
             let data25 = Array(12).fill(0), data26 = Array(12).fill(0); 
